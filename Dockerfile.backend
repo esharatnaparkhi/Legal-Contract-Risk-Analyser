@@ -1,0 +1,84 @@
+# ============================================================
+# Dockerfile.backend
+# Legal Contract Risk Analyzer - FastAPI Backend
+# ============================================================
+
+FROM python:3.11-slim
+
+# ── Build arguments ──────────────────────────────────────────
+ARG DEBIAN_FRONTEND=noninteractive
+
+# ── System dependencies ──────────────────────────────────────
+# libGL1 and libglib2.0-0  : required by PyMuPDF (fitz)
+# libgomp1                  : OpenMP for numpy/faiss
+# build-essential           : compiling some Python packages
+# curl                      : health checks
+# git                       : for huggingface_hub downloads
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgl1 \
+    libglib2.0-0 \
+    libgomp1 \
+    libsm6 \
+    libxext6 \
+    libxrender-dev \
+    build-essential \
+    gcc \
+    g++ \
+    curl \
+    git \
+    && rm -rf /var/lib/apt/lists/*
+
+# ── Working directory ─────────────────────────────────────────
+WORKDIR /app
+
+# ── Python dependency layer (cached unless requirements.txt changes) ──
+COPY backend/requirements.txt /app/requirements.txt
+
+# Upgrade pip and install CPU-only PyTorch first to avoid CUDA downloads
+RUN pip install --no-cache-dir --upgrade pip setuptools wheel
+
+# Install PyTorch CPU (lighter image; swap for cu121 wheel for GPU support)
+RUN pip install --no-cache-dir \
+    torch==2.5.0+cpu \
+    torchvision==0.20.0+cpu \
+    torchaudio==2.5.0+cpu \
+    --index-url https://download.pytorch.org/whl/cpu
+
+# Install all other requirements
+RUN pip install --no-cache-dir -r requirements.txt \
+    --extra-index-url https://download.pytorch.org/whl/cpu
+
+# ── Application code ──────────────────────────────────────────
+COPY backend/ /app/
+
+# ── Non-root user for security ────────────────────────────────
+RUN useradd -m -u 1000 appuser && \
+    chown -R appuser:appuser /app
+
+USER appuser
+
+# ── Environment defaults ──────────────────────────────────────
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    TOKENIZERS_PARALLELISM=false \
+    HF_HUB_DISABLE_TELEMETRY=1 \
+    TRANSFORMERS_OFFLINE=0 \
+    USE_FAISS=true \
+    API_HOST=0.0.0.0 \
+    API_PORT=8000 \
+    LOG_LEVEL=INFO
+
+# ── Health check ──────────────────────────────────────────────
+HEALTHCHECK --interval=30s --timeout=15s --start-period=60s --retries=3 \
+    CMD curl -f http://localhost:8000/health || exit 1
+
+# ── Expose port ───────────────────────────────────────────────
+EXPOSE 8000
+
+# ── Start command ─────────────────────────────────────────────
+CMD ["uvicorn", "main:app", \
+     "--host", "0.0.0.0", \
+     "--port", "8000", \
+     "--workers", "1", \
+     "--log-level", "info", \
+     "--timeout-keep-alive", "30"]

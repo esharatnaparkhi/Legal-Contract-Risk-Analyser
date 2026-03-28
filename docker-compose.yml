@@ -1,0 +1,172 @@
+version: "3.9"
+
+# ============================================================
+# Legal Contract Risk Analyzer - Docker Compose
+#
+# Services:
+#   backend  - FastAPI application (port 8000)
+#   qdrant   - Vector database (ports 6333, 6334)
+#   frontend - React development server (port 3000)
+#   mlflow   - Experiment tracking (port 5000)
+# ============================================================
+
+networks:
+  legal-analyzer-net:
+    driver: bridge
+
+volumes:
+  qdrant_storage:
+    driver: local
+  mlflow_data:
+    driver: local
+  hf_cache:
+    driver: local
+
+services:
+
+  # ── Qdrant Vector Database ──────────────────────────────────
+  qdrant:
+    image: qdrant/qdrant:v1.12.0
+    container_name: legal_analyzer_qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"   # HTTP REST API
+      - "6334:6334"   # gRPC API
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    environment:
+      QDRANT__SERVICE__HTTP_PORT: 6333
+      QDRANT__SERVICE__GRPC_PORT: 6334
+      QDRANT__STORAGE__STORAGE_PATH: /qdrant/storage
+      QDRANT__LOG_LEVEL: INFO
+    networks:
+      - legal-analyzer-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6333/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+
+  # ── MLflow Tracking Server ──────────────────────────────────
+  mlflow:
+    image: python:3.11-slim
+    container_name: legal_analyzer_mlflow
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow_data:/mlflow
+    command: >
+      bash -c "pip install mlflow==2.17.0 --quiet &&
+               mlflow server
+               --host 0.0.0.0
+               --port 5000
+               --backend-store-uri sqlite:////mlflow/mlflow.db
+               --default-artifact-root /mlflow/artifacts"
+    networks:
+      - legal-analyzer-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 20s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  # ── FastAPI Backend ─────────────────────────────────────────
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: legal_analyzer_backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      # Mount backend code for development (remove for production)
+      - ./backend:/app
+      # Persistent HuggingFace model cache
+      - hf_cache:/root/.cache/huggingface
+    environment:
+      # Vector store: set USE_FAISS=false to use Qdrant
+      USE_FAISS: "false"
+      QDRANT_URL: "http://qdrant:6333"
+      QDRANT_API_KEY: ""
+      QDRANT_COLLECTION_NAME: "legal_contracts"
+
+      # Models
+      EMBEDDING_MODEL: "sentence-transformers/all-mpnet-base-v2"
+      LLM_MODEL: "mistralai/Mistral-7B-Instruct-v0.2"
+      LLM_MAX_TOKENS: "2048"
+      LLM_TEMPERATURE: "0.1"
+
+      # RAG settings
+      TOP_K: "5"
+      CHUNK_SIZE: "512"
+      CHUNK_OVERLAP: "50"
+      EMBEDDING_DIMENSION: "768"
+
+      # Validation
+      CONFIDENCE_THRESHOLD: "0.7"
+      GROUNDING_THRESHOLD: "0.8"
+      MAX_RETRIES: "2"
+
+      # MLflow
+      MLFLOW_TRACKING_URI: "http://mlflow:5000"
+      MLFLOW_EXPERIMENT_NAME: "legal-contract-risk-analyzer"
+
+      # API
+      API_HOST: "0.0.0.0"
+      API_PORT: "8000"
+      ALLOWED_ORIGINS: '["http://localhost:3000", "http://127.0.0.1:3000", "http://frontend:3000"]'
+      MAX_FILE_SIZE_MB: "50"
+      LOG_LEVEL: "INFO"
+
+      # Python
+      PYTHONUNBUFFERED: "1"
+      TOKENIZERS_PARALLELISM: "false"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      mlflow:
+        condition: service_started
+    networks:
+      - legal-analyzer-net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 90s
+
+  # ── React Frontend ──────────────────────────────────────────
+  frontend:
+    image: node:20-alpine
+    container_name: legal_analyzer_frontend
+    restart: unless-stopped
+    working_dir: /app
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules  # Anonymous volume to prevent host override
+    environment:
+      REACT_APP_API_URL: "http://localhost:8000"
+      CHOKIDAR_USEPOLLING: "true"  # Enable polling for Docker file watching
+      WDS_SOCKET_PORT: "3000"
+      NODE_ENV: "development"
+    command: >
+      sh -c "npm install --legacy-peer-deps &&
+             npm start"
+    depends_on:
+      - backend
+    networks:
+      - legal-analyzer-net
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s

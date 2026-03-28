@@ -1,0 +1,55 @@
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+__pycache__/
+*.py[cod]
+*.log
+
+venv/
+.env/
+.env.*
+
+db.sqlite3
+
+frontend/node_modules/
+frontend/build/
+frontend/dist/
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+.env
+.env.local
+.env.production
+
+# Models
+*.pt
+*.pth
+*.bin
+*.ckpt
+
+# Vector DB / embeddings
+*.faiss
+*.pkl
+*.pickle
+*.joblib
+
+# HuggingFace cache
+.cache/
+huggingface/
+
+# Data files
+data/
+datasets/
+*.csv
+*.jsonl
+
+*.env
+docker-compose.override.yml
+
+*.bak
+*.tmp
